@@ -32,7 +32,7 @@ def _extract_audio_url(video_id: str) -> str:
         "format": "bestaudio[ext=m4a]/bestaudio/best",
         "quiet": True,
         "no_warnings": True,
-        "noplaylist": True,
+        "noplaylist": True, "extractor_args": {"youtube": {"player_client": ["tv", "mweb", "web"]}},
     }
     if os.path.exists(COOKIE_FILE):
         shutil.copyfile(COOKIE_FILE, "/tmp/cookies.txt"); ydl_opts["cookiefile"] = "/tmp/cookies.txt"
@@ -51,7 +51,7 @@ def _extract_audio_url(video_id: str) -> str:
 def health():
     return {
         "status": "ok",
-        "cookies_loaded": os.path.exists(COOKIE_FILE),
+        "cookies_loaded": os.path.exists(COOKIE_FILE), "yt_dlp_version": yt_dlp.version.__version__,
     }
 
 
