@@ -30,7 +30,7 @@ def _extract_audio_url(video_id: str) -> str:
         "format": "bestaudio[ext=m4a]/bestaudio/best",
         "quiet": True,
         "no_warnings": True,
-        "noplaylist": True,
+        "noplaylist": True, "extractor_args": {"youtube": {"player_client": ["android_vr", "tv", "ios"]}},
     }
     url = f"https://www.youtube.com/watch?v={video_id}"
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
