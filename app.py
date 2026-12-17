@@ -4,7 +4,6 @@ from fastapi import FastAPI, Request, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 import httpx
-import yt_dlp
 
 app = FastAPI(title="Vault Music Backend")
 
@@ -15,75 +14,86 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# In-memory cache: video_id -> (audio_url, expire_timestamp)
+PIPED_INSTANCES = [
+    "https://pipedapi.kavin.rocks",
+    "https://pipedapi.adminforge.de",
+    "https://api.piped.private.coffee",
+    "https://pipedapi.leptons.xyz",
+]
+
+INVIDIOUS_INSTANCES = [
+    "https://inv.nadeko.net",
+    "https://invidious.nerdvpn.de",
+    "https://yewtu.be",
+]
+
 _url_cache: Dict[str, Tuple[str, float]] = {}
-CACHE_TTL = 3600  # 1 hour
+CACHE_TTL = 1800  # 30 minutes
 
 
-def _extract_audio_url(video_id: str) -> str:
+async def _fetch_audio_url(video_id: str) -> str:
     now = time.time()
     cached = _url_cache.get(video_id)
     if cached and cached[1] > now:
         return cached[0]
 
-    ydl_opts = {
-        "format": "bestaudio[ext=m4a]/bestaudio/best",
-        "quiet": True,
-        "no_warnings": True,
-        "noplaylist": True, "extractor_args": {"youtube": {"player_client": ["android_vr", "tv", "ios"]}},
-    }
-    url = f"https://www.youtube.com/watch?v={video_id}"
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        info = ydl.extract_info(url, download=False)
-        audio_url = info.get("url")
-        if not audio_url:
-            raise ValueError("Audio URL not found")
-        _url_cache[video_id] = (audio_url, now + CACHE_TTL)
-        return audio_url
+    async with httpx.AsyncClient(timeout=8.0, follow_redirects=True) as client:
+        # 1. Try Piped API instances
+        for base in PIPED_INSTANCES:
+            try:
+                r = await client.get(f"{base}/streams/{video_id}")
+                if r.status_code != 200:
+                    continue
+                data = r.json()
+                streams = data.get("audioStreams") or []
+                if not streams:
+                    continue
+                # Prefer m4a/mp4 for Android ExoPlayer/just_audio
+                mp4 = [s for s in streams if "mp4" in (s.get("mimeType") or "")]
+                pool = mp4 if mp4 else streams
+                pool.sort(key=lambda s: s.get("bitrate") or 0, reverse=True)
+                url = pool[0].get("url")
+                if url:
+                    _url_cache[video_id] = (url, now + CACHE_TTL)
+                    return url
+            except Exception:
+                continue
+
+        # 2. Fallback to Invidious API instances
+        for base in INVIDIOUS_INSTANCES:
+            try:
+                r = await client.get(f"{base}/api/v1/videos/{video_id}")
+                if r.status_code != 200:
+                    continue
+                data = r.json()
+                formats = data.get("adaptiveFormats") or []
+                audio = [f for f in formats if (f.get("type") or "").startswith("audio/")]
+                if not audio:
+                    continue
+                mp4 = [f for f in audio if "mp4" in (f.get("type") or "")]
+                pool = mp4 if mp4 else audio
+                pool.sort(key=lambda f: int(f.get("bitrate") or 0), reverse=True)
+                url = pool[0].get("url")
+                if url:
+                    _url_cache[video_id] = (url, now + CACHE_TTL)
+                    return url
+            except Exception:
+                continue
+
+    raise ValueError("All Piped/Invidious instances failed to resolve audio")
 
 
-@app.get("/")
+@app.api_route("/", methods=["GET", "HEAD"])
 def health():
     return {"status": "ok", "service": "Vault Music Backend"}
-
-
-@app.get("/search")
-def search_songs(q: str, limit: int = 15):
-    query = q.strip()
-    if not query:
-        return {"items": []}
-
-    ydl_opts = {
-        "quiet": True,
-        "no_warnings": True,
-        "extract_flat": True,
-        "skip_download": True,
-    }
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        info = ydl.extract_info(f"ytsearch{limit}:{query}", download=False)
-        entries = info.get("entries") or []
-
-    items = []
-    for e in entries:
-        vid = e.get("id")
-        if not vid:
-            continue
-        items.append({
-            "id": vid,
-            "title": e.get("title") or "Unknown",
-            "artist": e.get("channel") or e.get("uploader") or "Unknown Artist",
-            "duration": int(e.get("duration") or 0),
-            "thumbnail": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
-        })
-    return {"items": items}
 
 
 @app.get("/stream/{video_id}")
 async def stream_audio(video_id: str, request: Request):
     try:
-        audio_url = _extract_audio_url(video_id)
+        audio_url = await _fetch_audio_url(video_id)
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Extract failed: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
 
     headers = {
         "User-Agent": "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36"
