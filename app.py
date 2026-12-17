@@ -1,4 +1,5 @@
 import os
+import shutil
 import time
 from typing import Dict, Tuple
 from fastapi import FastAPI, Request, HTTPException
@@ -34,7 +35,7 @@ def _extract_audio_url(video_id: str) -> str:
         "noplaylist": True,
     }
     if os.path.exists(COOKIE_FILE):
-        ydl_opts["cookiefile"] = COOKIE_FILE
+        shutil.copyfile(COOKIE_FILE, "/tmp/cookies.txt"); ydl_opts["cookiefile"] = "/tmp/cookies.txt"
 
     url = f"https://www.youtube.com/watch?v={video_id}"
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
